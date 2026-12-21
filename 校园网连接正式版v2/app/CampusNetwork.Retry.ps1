@@ -106,7 +106,10 @@ function Set-CampusLoginRejection($State, $Login, [datetime]$Now) {
         $State.NextAttempt = $Now.AddSeconds(2)
         return 2
     }
-    if ((Get-CampusField $Login 'Kind') -eq 'Unclassified') { $State.UnclassifiedRejections++ }
+    # Conflicting credential and temporary errors share the existing persisted
+    # safety counter, so ambiguous replies cannot cause unlimited fast retries.
+    if ((Get-CampusField $Login 'Kind') -eq 'Unclassified' -or
+        (Get-CampusField $Login 'Code') -eq 'CredentialCheckTemporary') { $State.UnclassifiedRejections++ }
     return (Set-CampusFailure $State $Now)
 }
 

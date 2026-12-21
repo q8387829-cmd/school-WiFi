@@ -257,7 +257,9 @@ export class GlassRenderer {
     this.reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.gl=null;this.suspended=true;this.width=0;this.height=0;this.dpr=1;this.onState=options.onState;
     canvas.hidden=true;canvas.dataset.gpuState='idle';stage.classList.add('fallback');
-    this.resizeObserver=new ResizeObserver(()=>{this.resize();this.invalidate(150);});
+    // ResizeObserver can run after this frame's draw. Changing the opaque
+    // drawing buffer there would present a black frame before the next RAF.
+    this.resizeObserver=new ResizeObserver(()=>this.invalidate(150));
     this.resizeObserver.observe(stage);
     this.mutationObserver=new MutationObserver(()=>this.invalidate(600));
     this.mutationObserver.observe(stage,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','aria-selected','aria-pressed','aria-checked']});
@@ -299,7 +301,7 @@ export class GlassRenderer {
       this.contextExtension=this.gl.getExtension('WEBGL_lose_context');
       this.suspended=false;this.lost=false;this.initGL();this.resize();
       if(!this.hasPointer){this.pointer={x:this.width*.25,y:this.height*.85};this.smoothPointer={...this.pointer};this.hasPointer=true;}
-      this.canvas.hidden=false;this.canvas.dataset.gpuState='active';this.stage.classList.add('webgl-ready');this.stage.classList.remove('fallback');
+      this.canvas.dataset.gpuState='active';this.stage.classList.add('webgl-ready');this.stage.classList.remove('fallback');
       this.onState?.('ready');this.lastTime=0;this.invalidate(150);
     }catch(error){this.suspendGPU();this.onState?.('lost');console.warn('Glass initialization failed',error);}
   }
@@ -336,14 +338,14 @@ export class GlassRenderer {
     return t;
   }
 
-  resize() {
-    // ResizeObserver can deliver after context loss or teardown.
+  resize(rect=this.stage.getBoundingClientRect()) {
     if(this.destroyed||this.suspended||this.lost||!this.gl||this.gl.isContextLost?.())return;
-    const rect=this.stage.getBoundingClientRect();
     this.dpr=Math.min(devicePixelRatio||1,1.75);
     const width=Math.max(1,Math.round(rect.width*this.dpr)),height=Math.max(1,Math.round(rect.height*this.dpr));
     if (width===this.width&&height===this.height)return;
-    this.width=width;this.height=height;this.canvas.width=width;this.canvas.height=height;
+    this.width=width;this.height=height;
+    if(this.canvas.width!==width)this.canvas.width=width;
+    if(this.canvas.height!==height)this.canvas.height=height;
     const gl=this.gl;
     for(const target of this.targets){
       gl.bindTexture(gl.TEXTURE_2D,target.texture);
@@ -352,12 +354,17 @@ export class GlassRenderer {
       if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error('Incomplete scene framebuffer');
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-    this.setScene(this.settings.scene); this.rectDirty=true;
+    this.uploadScene(this.settings.scene); this.rectDirty=true;
   }
 
   setScene(name) {
     this.settings.scene=name;
     if(this.suspended||!this.gl||this.gl.isContextLost?.())return;
+    this.uploadScene(name);
+    this.invalidate();
+  }
+
+  uploadScene(name) {
     const art=document.createElement('canvas');art.width=this.width;art.height=this.height;
     const ctx=art.getContext('2d'),w=art.width,h=art.height;
     if(this.artwork){
@@ -398,7 +405,6 @@ export class GlassRenderer {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,art);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
-    this.invalidate();
   }
 
   set(next) {
@@ -416,8 +422,8 @@ export class GlassRenderer {
     if(!this.frame)this.frame=requestAnimationFrame(t=>this.render(t));
   }
 
-  readGeometry() {
-    const stage=this.stage.getBoundingClientRect(),s=this.dpr;
+  readGeometry(stage) {
+    const s=this.dpr;
     const matrices=new Map();
     const transformFor=el=>{
       if(!el||el===this.stage)return new DOMMatrix();
@@ -472,7 +478,13 @@ export class GlassRenderer {
     if(this.settings.motion&&!this.reducedMotion)this.time+=dt;
     const lerp=this.reducedMotion?1:1-Math.exp(-dt*13);
     this.smoothPointer.x+=(this.pointer.x-this.smoothPointer.x)*lerp;this.smoothPointer.y+=(this.pointer.y-this.smoothPointer.y)*lerp;
-    if(this.rectDirty||now<this.animatingUntil)this.readGeometry();
+    if(this.rectDirty||now<this.animatingUntil){
+      const stage=this.stage.getBoundingClientRect();
+      if(!stage.width||!stage.height)return;
+      // Keep the last complete image until resize and draw can run together.
+      this.resize(stage);
+      this.readGeometry(stage);
+    }
     const gl=this.gl,p=this.programs;
     let opticalMoving=false;
     gl.viewport(0,0,this.width,this.height);gl.activeTexture(gl.TEXTURE0);
@@ -528,6 +540,7 @@ export class GlassRenderer {
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.bindTexture(gl.TEXTURE_2D,source.texture);
     this.use(p.copy);gl.uniform1i(p.copy.uniforms.uScene,0);gl.drawArrays(gl.TRIANGLES,0,6);
+    if(this.canvas.hidden)this.canvas.hidden=false;
     this.dirty=false;
     const moving=this.settings.motion&&!this.reducedMotion&&this.settings.scene!=='grid';
     if(moving||opticalMoving||now<this.animatingUntil)this.frame=requestAnimationFrame(t=>this.render(t));

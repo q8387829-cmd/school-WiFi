@@ -1,7 +1,7 @@
 {
   "name": "校园网连接正式版v2",
-  "version": "2.1.0",
-  "releasedOn": "2026-11-18",
+  "version": "2.1.1",
+  "releasedOn": "2026-12-21",
   "releaseType": "script-ui-distribution-update",
   "entryPoint": "打开校园网助手.cmd",
   "appRoot": "app",
@@ -35,12 +35,14 @@
     "configureStartupDuringPackaging": false
   },
   "recoveryPolicy": {
+    "wakeDelaySeconds": 4,
     "windowSeconds": 90,
     "minimumWindowSpacingSeconds": 120,
     "maximumFastRetryIntervals": 3,
     "fastRetrySeconds": [3, 5, 10],
     "normalBackoffSecondsByCumulativeFailure": [15, 30, 60, 120, 300],
     "unclassifiedRejectionThreshold": 3,
+    "unclassifiedRejectionCodes": ["LoginUnclassified", "CredentialCheckTemporary"],
     "unclassifiedCooldownSeconds": 300,
     "unclassifiedCounterResetsOn": ["Online", "CredentialRevisionChanged"],
     "cooldownExpiryClearsUnclassifiedCounter": false,

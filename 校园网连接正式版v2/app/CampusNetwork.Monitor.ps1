@@ -9,18 +9,25 @@ function Invoke-CampusMonitorLoop($Stop, $Check, $Watcher, [string]$CredentialPa
     $lastStatus = ''
     $verificationPending = $false
     $verifyAfter = [datetime]::MinValue
+    $wakeDelaySeconds = 4
     try {
         while (-not $Stop.WaitOne(0)) {
-            $now = [datetime]::UtcNow
             $reason = Get-CampusPendingReason $Stop $Watcher $Check $pending
             $pending = ''
             if ($reason -eq 'Stop') { break }
+            if ($reason -in @('Resumed', 'ClockGap')) {
+                Write-CampusLog ('[Wake/' + $reason + '] 检测到唤醒或时间断层，等待 ' + $wakeDelaySeconds + ' 秒后重新检查网络与认证状态。')
+                # Only stop may interrupt this wait. Coalesce duplicate wake, network and
+                # check signals, then sample the current route before any portal request.
+                if ($Stop.WaitOne($wakeDelaySeconds * 1000)) { break }
+                if ((Get-CampusPendingReason $Stop $Watcher $Check) -eq 'Stop') { break }
+            }
+            $now = [datetime]::UtcNow
             $network = Get-CampusNetworkContext -IncludeRoute
             $reason = Resolve-CampusNetworkEvent $previousNetwork $network $reason
             $localChanged = Update-CampusRecoveryNetwork $state $network $now
             if ($reason -in @('Resumed', 'ClockGap')) {
                 [void](Request-CampusRecovery $state 'Resumed' $now)
-                Write-CampusLog ('[Wake/' + $reason + '] 检测到唤醒或请求时间断层，立即刷新并复查认证。')
             } elseif ($reason -eq 'ManualCheck') {
                 [void](Request-CampusRecovery $state 'ManualCheck' $now)
                 Write-CampusLog '[Check/ManualCheck] 收到立即检查请求；保留账号暂停和服务器冷却限制。'
@@ -82,7 +89,10 @@ function Invoke-CampusMonitorLoop($Stop, $Check, $Watcher, [string]$CredentialPa
             $revision = Get-CampusCredentialRevision $CredentialPath
             $action = Get-CampusAction $state $snapshot.State $now $revision
             Sync-CampusRetryProtection $state
-            if ($previousHold -and -not $state.HoldReason) { Write-CampusLog '认证已恢复或账号记录已更新，已解除自动提交暂停。' }
+            if ($previousHold -and -not $state.HoldReason) {
+                if ($snapshot.State -eq 'Online') { Write-CampusLog '[HoldReleased/Online] 已检测到在线，解除自动提交暂停。' }
+                else { Write-CampusLog '[HoldReleased/NewCredential] 本机账号记录已更新，解除自动提交暂停。' }
+            }
             $statusKey = $snapshot.State + '|' + $snapshot.ReasonCode + '|' + $snapshot.Stage + '|' + $snapshot.HttpStatus + '|' + $snapshot.VpnActive
             if ($statusKey -ne $lastStatus) {
                 if ($state.HoldReason) { Write-CampusLog ('[' + $snapshot.ReasonCode + '] 正在复查在线状态，自动提交仍暂停。') }
@@ -125,21 +135,23 @@ function Invoke-CampusMonitorLoop($Stop, $Check, $Watcher, [string]$CredentialPa
                 $state.LastAttempt = [datetime]::UtcNow
                 $login = Invoke-CampusLogin $client $snapshot $credential -Network $currentNetwork -StopSignal $Stop
                 if ($null -eq $login) { break }
+                $replyCodes = Get-CampusField $login 'ReplyCodes' ''
                 if ($login.Accepted) {
                     $verificationPending = $true
                     $verifyAfter = [datetime]::UtcNow.AddSeconds(3)
                     $state.NextAttempt = $verifyAfter
+                    Write-CampusLog ('[LoginAccepted/Login] 认证端已受理登录，等待复核在线状态。' + $replyCodes)
                 } else {
                     $delay = Set-CampusLoginRejection $state $login ([datetime]::UtcNow)
                     Sync-CampusRetryProtection $state
                     if ($Stop.WaitOne(0)) { break }
                     if ($state.HoldReason) {
-                        Write-CampusLog $state.HoldReason
+                        Write-CampusLog ($state.HoldReason + $replyCodes)
                         Publish-CampusStatus 'Error' $snapshot $state
                     } else {
                         $kind = [string](Get-CampusField $login 'Kind' 'Transient')
                         $submitted = [bool](Get-CampusField $login 'Submitted' $false)
-                        Write-CampusLog ('[Retry/' + $kind + '] Submitted=' + $submitted + '; FastRetries=' + $state.FastRetries + '/3; Delay=' + $delay + 's. ' + $login.Reason)
+                        Write-CampusLog ('[Retry/' + $kind + '] Submitted=' + $submitted + '; FastRetries=' + $state.FastRetries + '/3; Delay=' + $delay + 's. ' + $login.Reason + $replyCodes)
                         $script:monitorStatus.LastError = $login.Reason
                         if ((Get-CampusField $login 'Code') -eq 'ResumeDetected') { $pending = 'ClockGap' }
                         Publish-CampusStatus 'RetryWaiting' $snapshot $state

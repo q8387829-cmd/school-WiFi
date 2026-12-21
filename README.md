@@ -1,14 +1,14 @@
-# 校园网连接正式版 v2.1.0
+# 校园网连接正式版 v2.1.1
 
-最新正式版：**v2.1.0**，GitHub 发布日期：2026-11-18。
+最新正式版：**v2.1.1**，GitHub 发布日期：2026-12-21。
 
 面向 Windows 的 Dr.COM 校园网认证与自动重连助手，提供连接状态、账号设置、恢复倒计时、网络诊断和托盘入口。当前适配学校认证服务 `10.10.102.50`，其他学校需要另行适配。
 
 ## 下载与使用
 
 - [最新正式版与下载附件](https://github.com/q8387829-cmd/school-WiFi/releases/latest)
-- [下载 v2.1.0 完整 ZIP](https://github.com/q8387829-cmd/school-WiFi/releases/download/v2.1.0/school-WiFi-v2.1.0-windows-x64.zip)
-- [下载 ZIP 的 SHA-256 校验文件](https://github.com/q8387829-cmd/school-WiFi/releases/download/v2.1.0/school-WiFi-v2.1.0-windows-x64.zip.sha256)
+- [下载 v2.1.1 完整 ZIP](https://github.com/q8387829-cmd/school-WiFi/releases/download/v2.1.1/school-WiFi-v2.1.1-windows-x64.zip)
+- [下载 ZIP 的 SHA-256 校验文件](https://github.com/q8387829-cmd/school-WiFi/releases/download/v2.1.1/school-WiFi-v2.1.1-windows-x64.zip.sha256)
 
 1. 下载完整 ZIP 并解压到当前用户可写、准备长期保留的位置，保持目录层级完整。
 2. 在 `校园网连接正式版v2` 文件夹内运行 `check-release.cmd` 检查依赖与文件。
@@ -23,11 +23,12 @@ Windows 10/11 x64、Windows PowerShell 5.1、.NET Framework 4.8+、Windows 脚�
 
 这是需要完整解压并满足系统依赖的目录发行。包内 WebView2 SDK DLL 不能替代浏览器运行库。
 
-## v2.1.0 的主要变化
+## v2.1.1 的主要变化
 
-- 收紧自动重连的离线判定。会话查询须成功返回空列表，且附带的数量和提示一致。维护提示、查询失败或数据矛盾时显示“状态未知”。
-- 重启监测后继续执行已记录的账号暂停、未分类拒绝冷却和服务端限流。原目录首次升级时，会继承旧状态中仍有效的服务端限流期限。
-- 改善 VPN/TUN 虚拟网卡变化时的复查。校园网网卡及认证路由稳定时复用本次查询。路由改变、系统唤醒或网卡变化时无法确认路由，都会重新查询。
+- 修复开机后 Dr.COM 明确返回空会话时未触发自动重连的问题。会话数据矛盾或含维护提示时继续复查。
+- 收到系统唤醒或检测到时间断层后等待 4 秒，使用最新网卡和路由复查。若会话已恢复，则跳过重复登录。
+- 细化认证失败分类和日志。临时校验失败进入重试流程，并与未分类拒绝共享冷却计数。
+- 修复连续拖动窗口边框时 WebView2 背景闪黑。WebGL 画布在同一帧内调整尺寸并完成绘制。
 
 ## 仓库与文档
 

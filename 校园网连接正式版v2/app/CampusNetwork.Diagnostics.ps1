@@ -214,8 +214,8 @@ function Get-CampusPendingReason($Stop, $Watcher, $CheckSignal = $null, [string]
     if ($Stop.WaitOne(0)) { return 'Stop' }
     $eventReason = Get-CampusWakeReason $Watcher
     $manual = $null -ne $CheckSignal -and $CheckSignal.WaitOne(0)
-    # Consume/coalesce the entire batch; resume always wins over a manual click.
-    foreach ($candidate in @('Resumed', 'NetworkChanged', 'ClockGap')) {
+    # Both wake signals must survive concurrent network and manual notifications.
+    foreach ($candidate in @('Resumed', 'ClockGap', 'NetworkChanged')) {
         if ($eventReason -eq $candidate -or $Pending -eq $candidate) { return $candidate }
     }
     if ($manual -or $Pending -eq 'ManualCheck') { return 'ManualCheck' }
@@ -227,11 +227,11 @@ function Wait-CampusNextCheck($Stop, $Watcher, [string]$Fingerprint, [int]$Delay
     $lastTick = 0L
     $lastAdapterCheck = 0L
     while ($true) {
-        $reason = Get-CampusPendingReason $Stop $Watcher $CheckSignal
-        if ($reason) { return $reason }
         # Monotonic time avoids treating Windows clock corrections as wake events.
         $elapsed = $timer.ElapsedMilliseconds
-        if ($elapsed - $lastTick -gt 10000) { return 'ClockGap' }
+        $pending = if ($elapsed - $lastTick -gt 10000) { 'ClockGap' } else { '' }
+        $reason = Get-CampusPendingReason $Stop $Watcher $CheckSignal $pending
+        if ($reason) { return $reason }
         $lastTick = $elapsed
         if ($elapsed -ge $DelayMilliseconds) { return 'Poll' }
         if ($elapsed - $lastAdapterCheck -ge 1000) {

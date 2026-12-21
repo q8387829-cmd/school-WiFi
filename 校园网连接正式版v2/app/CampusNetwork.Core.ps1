@@ -160,14 +160,51 @@ function Get-CampusConfig($Client, $Terminal) {
     return $config
 }
 
-function Test-CampusOfflineMessage($Reply) {
+function Test-CampusOfflineMessage($Reply, [string]$SessionMessage = '') {
     foreach ($name in @('msg', 'msga')) {
         $field = $Reply.PSObject.Properties[$name]
         if ($null -eq $field -or $null -eq $field.Value) { continue }
-        if ($field.Value -isnot [string] -or $field.Value.Trim() -notin
-            @('', 'ok', 'success', '查询成功', '未登录', '用户未登录', '用户不在线', 'offline', 'not online')) { return $false }
+        if ($field.Value -isnot [string]) { return $false }
+        $message = $field.Value.Trim()
+        if ($message -in @('', 'ok', 'success', '查询成功', '未登录', '用户未登录', '用户不在线', 'offline', 'not online')) { continue }
+        if (-not $SessionMessage -or $message.TrimEnd([char[]]'！!。') -cne $SessionMessage) { return $false }
     }
     return $true
+}
+
+function Get-CampusSessionState($Reply, [string]$TerminalIp) {
+    $result = [string](Get-CampusField $Reply 'result' '')
+    if ($result -notin @('0', '1') -or $Reply.result -is [array]) { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+    $list = $Reply.PSObject.Properties['list']
+    $acknowledgement = '获取用户在线信息成功'
+    if ($result -eq '0') {
+        $msg = $Reply.PSObject.Properties['msg']
+        if ($null -eq $msg -or $msg.Value -isnot [string]) { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+        if ($msg.Value -match '维护|服务器异常|系统繁忙|查询失败|数据库|超时|服务不可用|maintenance|internal|timeout|busy|unavailable') {
+            Throw-CampusFault 'ServerError' 'SessionList'
+        }
+        # Dr.COM also returns a distinct no-session reply with no list at all.
+        $acknowledgement = '获取用户在线信息数据为空'
+        if ($msg.Value.Trim().TrimEnd([char[]]'！!。') -cne $acknowledgement -or
+            @($Reply.PSObject.Properties.Name | Where-Object { $_ -notin @('result', 'msg', 'msga', 'list', 'total') }).Count -gt 0) {
+            Throw-CampusFault 'InvalidResponse' 'SessionList'
+        }
+    } elseif ($null -eq $list) { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+
+    if ($null -ne $list) {
+        if ($list.Value -isnot [array]) { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+        if ($list.Value.Length -gt 0) {
+            if ($result -eq '0') { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+            foreach ($session in $list.Value) {
+                if ((Get-CampusField $session 'online_ip') -eq $TerminalIp) { return 'Online' }
+            }
+            Throw-CampusFault 'SessionMismatch' 'SessionList'
+        }
+    }
+    $total = $Reply.PSObject.Properties['total']
+    if (($null -ne $total -and ($total.Value -is [array] -or [string]$total.Value -ne '0')) -or
+        -not (Test-CampusOfflineMessage $Reply $acknowledgement)) { Throw-CampusFault 'InvalidResponse' 'SessionList' }
+    return 'Offline'
 }
 
 function Get-CampusSnapshot($Client, $Network = $null, $StopSignal = $null) {
@@ -196,25 +233,7 @@ function Get-CampusSnapshot($Client, $Network = $null, $StopSignal = $null) {
                 user_account = ''; user_password = ''; wlan_user_mac = $terminal.Mac
                 wlan_user_ip = $ipNumber; curr_user_ip = $ipNumber
             }
-            $result = [string](Get-CampusField $reply 'result' '-1')
-            if ($result -eq '0' -and [string](Get-CampusField $reply 'msg') -match '维护|服务器异常|系统繁忙|查询失败|数据库|超时|服务不可用|maintenance|internal|timeout|busy|unavailable') {
-                Throw-CampusFault 'ServerError' 'SessionList'
-            }
-            # Only a successful, explicitly empty session list proves absence.
-            if ($result -ne '1' -or $reply.result -is [array] -or
-                $null -eq $reply.PSObject.Properties['list'] -or $reply.list -isnot [array]) {
-                Throw-CampusFault 'InvalidResponse' 'SessionList'
-            }
-            if ($reply.list.Length -eq 0) {
-                $countConflicts = $null -ne $reply.PSObject.Properties['total'] -and
-                    ($reply.total -is [array] -or [string]$reply.total -ne '0')
-                if ($countConflicts -or -not (Test-CampusOfflineMessage $reply)) {
-                    Throw-CampusFault 'InvalidResponse' 'SessionList'
-                }
-                $state = 'Offline'
-            } elseif (@($reply.list | Where-Object { (Get-CampusField $_ 'online_ip') -eq $terminal.Ip }).Count -gt 0) {
-                $state = 'Online'
-            } else { Throw-CampusFault 'SessionMismatch' 'SessionList' }
+            $state = Get-CampusSessionState $reply $terminal.Ip
         } else {
             $result = [string](Get-CampusField $core 'result' '-1')
             if ($null -eq $core.PSObject.Properties['result'] -or $core.result -is [array]) {
@@ -234,27 +253,70 @@ function Get-CampusSnapshot($Client, $Network = $null, $StopSignal = $null) {
 
 . (Join-Path $PSScriptRoot 'CampusNetwork.Retry.ps1')
 
+function Get-CampusLoginReplyCode($Reply, [string]$Name) {
+    # Only scalar, short protocol codes may cross the logging boundary. In
+    # particular, don't stringify arrays, identifiers, URLs or multi-line data.
+    if ($null -eq $Reply) { return '-' }
+    $field = $Reply.PSObject.Properties[$Name]
+    if ($null -eq $field) { return '-' }
+    $value = $field.Value
+    if ($value -isnot [string] -and $value -isnot [int] -and $value -isnot [long]) { return '-' }
+    if ($Name -eq 'result' -and [string]$value -eq 'ok') { return 'ok' }
+    if ([string]$value -cmatch '\A-?[0-9]{1,4}\z') { return [string]$value }
+    return '-'
+}
+
 function ConvertFrom-CampusLoginReply($Reply) {
-    if (([string](Get-CampusField $Reply 'result')) -in @('1', 'ok')) {
-        return [pscustomobject]@{ Accepted = $true; Stop = $false; Kind = 'Accepted'; Reason = '' }
+    $result = Get-CampusLoginReplyCode $Reply 'result'
+    $codes = ' result=' + $result + ' ret_code=' + (Get-CampusLoginReplyCode $Reply 'ret_code')
+    if ($result -in @('1', 'ok')) {
+        return [pscustomobject]@{ Accepted = $true; Stop = $false; Kind = 'Accepted'; Reason = ''; ReplyCodes = $codes }
     }
-    # ret_code=1 and isolated password/captcha keywords are not credential errors.
-    # Return fixed diagnostics only: msg/msga can contain private data.
-    $message = ([string](Get-CampusField $Reply 'msg') + ' ' + [string](Get-CampusField $Reply 'msga'))
-    $kind = 'Unclassified'; $hold = $false
-    $reason = '[LoginUnclassified/Login] 认证端未说明可识别的拒绝原因。'
+
+    # Neither ret_code=1 nor isolated keywords establish a credential error.
+    # Inspect both messages locally. Only fixed descriptions leave this function.
+    $message = [string](Get-CampusField $Reply 'msg') + ' ' + [string](Get-CampusField $Reply 'msga')
+    $account = '(?:[账帐][号户]|用户(?:名)?)'
+    $invalid = '\s*(?:输入\s*)?(?:有误|错误|不正确|无效|不存在|不对|不匹配|为空|校验失败)'
+    $englishAccount = '(?:user(?:\s*name)?|account)'
+    $badPrefix = '\b(?:invalid|incorrect|wrong|bad|unknown)\s+(?:login\s+)?'
+    $badSuffix = '\s+(?:(?:is|are)\s+)?(?:incorrect|wrong|invalid|not found|does not exist|error)\b'
+    $notFound = $message -match ($account + '\s*(?:不存在|未找到)|\bunknown\s+' + $englishAccount + '\b|\b' + $englishAccount + '\s+(?:is\s+)?(?:not found|does not exist)\b')
+    $invalidAccount = $message -match ($account + $invalid + '|' + $badPrefix + $englishAccount + '\b|\b' + $englishAccount + $badSuffix)
+    $invalidPassword = $message -match ('(?:密码|口令)' + $invalid + '|' + $badPrefix + 'password\b|\bpassword' + $badSuffix)
+    $invalidPair = $message -match ($badPrefix + 'credentials?\b|\bcredentials?' + $badSuffix)
+    $temporary = $message -match '繁忙|超时|稍后(?:再|重)?试|正在认证|认证中(?!心)|已经?在线|服务(?:器)?(?:暂时)?(?:不可用|异常)|系统忙|维护中' -or
+        $message -match '数据库(?:连接|服务)?(?:异常|失败|错误|故障|不可用)|\b(?:busy|timeout|unavailable|already online|try again later|retry later|timed out|internal server error|server error|database (?:error|failure))\b'
+
+    # A challenge or lockout must still prevent submission even if another
+    # field suggests retrying. Mixed validation/service errors are rate-bounded.
     if ($message -match '(?:输入|提供|需要|缺少|请填写).{0,6}(?:验证码|校验码)|(?:验证码|校验码)\s*(?:有误|错误|不正确|无效|过期|为空|校验失败)|\b(?:invalid|incorrect|wrong|expired|missing|required)\s+captcha\b|\bcaptcha\s+(?:(?:is|has)\s+)?(?:required|invalid|incorrect|wrong|expired|missing)\b') {
-        $kind = 'Challenge'; $hold = $true; $reason = '[LoginChallenge/Login] 认证端提示验证码问题，已暂停提交，请在网页登录。'
-    } elseif ($message -match '(?:密码|口令|账[号户]|帐[号户]|用户(?:名)?)\s*(?:输入)?\s*(?:有误|错误|不正确|无效|不存在|不对|不匹配|为空|校验失败)|\b(?:invalid|incorrect|wrong|bad|unknown)\s+(?:login\s+)?(?:password|user(?:\s*name)?|account|credentials?)\b|\b(?:password|user\s*name|account|credentials?)\s+(?:(?:is|are)\s+)?(?:incorrect|wrong|invalid|not found|does not exist|error)\b') {
-        $kind = 'Credential'; $hold = $true; $reason = '[CredentialRejected/Login] 认证端明确提示账号或密码错误，已暂停提交，请检查保存的账号。'
-    } elseif ($message -match '(?:账[号户]|帐[号户]|用户)(?:已|被|已被)?(?:锁定|禁用|冻结|停用|欠费|过期)|\baccount\s+(?:(?:is|was)\s+)?(?:locked|disabled|expired)\b') {
-        $kind = 'Account'; $hold = $true; $reason = '[AccountRestricted/Login] 认证端提示账号受限，已暂停提交，请检查账号状态。'
-    } elseif ($message -match '繁忙|超时|稍后再?试|稍后重试|正在认证|认证中|已经?在线|服务(?:器)?(?:暂时)?(?:不可用|异常)|系统忙|数据库|\b(?:busy|timeout|unavailable|already online|try again later|timed out|internal server error|server error|database)\b') {
-        $kind = 'Transient'; $reason = '[LoginTemporary/Login] 认证端暂未完成登录，将复查状态并按间隔重试。'
+        $kind = 'Challenge'; $code = 'LoginChallenge'; $detail = '认证端要求处理验证码，已暂停提交，请在网页登录。'
+    } elseif ($message -match ($account + '(?:已被|已|被)?(?:暂时)?(?:锁定|禁用|冻结|停用|欠费|过期)|(?:错误|失败)次数(?:过多|超限|已达上限)') -or
+              $message -match '\baccount\s+(?:(?:is|was)\s+)?(?:temporarily\s+)?(?:locked|disabled|expired)\b|\btoo many (?:failed )?(?:login )?attempts\b') {
+        $kind = 'Account'; $code = 'AccountRestricted'; $detail = '认证端提示账号受限，已暂停提交，请检查账号状态。'
+    } elseif ($temporary -and ($notFound -or $invalidAccount -or $invalidPassword -or $invalidPair)) {
+        $kind = 'Transient'; $code = 'CredentialCheckTemporary'; $detail = '账号校验未通过，认证端同时提示临时异常。将复查在线状态并按间隔重试。'
+    } elseif ($temporary) {
+        $kind = 'Transient'; $code = 'LoginTemporary'; $detail = '认证端暂未完成登录，将复查状态并按间隔重试。'
+    } elseif ($notFound) {
+        $kind = 'Credential'; $code = 'AccountNotFound'; $detail = '认证端未找到该账号，已暂停提交，请核对账号和运营商。'
+    } elseif ($invalidPair -or ($invalidPassword -and $message -match ($account + '|\b' + $englishAccount + '\b')) -or
+              ($invalidAccount -and $message -match '密码|口令|\bpassword\b')) {
+        $kind = 'Credential'; $code = 'CredentialRejected'; $detail = '认证端未通过账号或密码校验，已暂停提交，请核对登录信息。'
+    } elseif ($invalidAccount) {
+        $kind = 'Credential'; $code = 'AccountInvalid'; $detail = '认证端提示账号无效，已暂停提交，请核对账号和运营商。'
+    } elseif ($invalidPassword) {
+        $kind = 'Credential'; $code = 'PasswordRejected'; $detail = '认证端未通过密码校验，已暂停提交，请核对保存的密码。'
     } elseif ($message -match '验证码|校验码|\bcaptcha\b') {
-        $kind = 'Challenge'; $hold = $true; $reason = '[LoginChallenge/Login] 认证端提示验证码问题，已暂停提交，请在网页登录。'
+        $kind = 'Challenge'; $code = 'LoginChallenge'; $detail = '认证端提示验证码问题，已暂停提交，请在网页登录。'
+    } else {
+        $kind = 'Unclassified'; $code = 'LoginUnclassified'; $detail = '认证端未说明可识别的拒绝原因。'
     }
-    return [pscustomobject]@{ Accepted = $false; Stop = $hold; Kind = $kind; Reason = $reason }
+    return [pscustomobject]@{
+        Accepted = $false; Stop = $kind -in @('Credential', 'Challenge', 'Account')
+        Kind = $kind; Code = $code; Reason = ('[' + $code + '/Login] ' + $detail); ReplyCodes = $codes
+    }
 }
 
 function Invoke-CampusLogin($Client, $Snapshot, [pscredential]$Credential, $Network = $null, $StopSignal = $null) {

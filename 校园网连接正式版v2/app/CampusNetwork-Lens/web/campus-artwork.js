@@ -1,7 +1,8 @@
 /**
  * Campus background: Lens's original curved color sheets, without its demo wordmark.
  * Adapted from Lens internal/renderer.js, copyright (c) 2026 DayDreamInAReverie.
- * MIT license is included in vendor/LICENSE-Lens.txt. The Lens package is unchanged.
+ * MIT license is included in vendor/LICENSE-Lens.txt. The bundled renderer
+ * synchronizes canvas resizing with drawing in the desktop WebView.
  */
 export function campusArtwork(ctx,{width:w,height:h,dpr,scene:name}){
   const palettes={aurora:['#d3e8e3','#badde8','#9db7dc','#929ee0','#d3b4d2','#eccbc1'],ocean:['#326975','#286d85','#225879','#293e68','#4a5486','#7184a3']};
